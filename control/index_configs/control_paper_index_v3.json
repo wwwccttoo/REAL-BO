@@ -1,0 +1,11 @@
+{
+  "model": "sentence-transformers/all-mpnet-base-v2",
+  "dim": 768,
+  "child_window": 3,
+  "child_stride": 2,
+  "parent_window": 8,
+  "parent_stride": 6,
+  "n_children": 68014,
+  "n_parents": 22520,
+  "n_papers": 295
+}

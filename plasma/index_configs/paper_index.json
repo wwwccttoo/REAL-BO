@@ -1,0 +1,7 @@
+{
+  "model": "sentence-transformers/all-MiniLM-L6-v2",
+  "dim": 384,
+  "window": 3,
+  "stride": 2,
+  "next_id": 13927
+}

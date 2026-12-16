@@ -1,0 +1,1 @@
+{"HNSW_K10": {"passages": 11291, "mention_cavity": 6230, "mention_reynolds": 1931}, "HNSW_K20": {"passages": 11099, "mention_cavity": 6256, "mention_reynolds": 2109}, "HRRRF_K10": {"passages": 10004, "mention_cavity": 4122, "mention_reynolds": 2189}, "HRRRF_K20": {"passages": 11580, "mention_cavity": 5259, "mention_reynolds": 2676}}

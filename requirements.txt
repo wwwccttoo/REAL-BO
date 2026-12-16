@@ -1,0 +1,19 @@
+# Versions used for the runs of the paper (Python 3.10).
+# Optimization, plasma surrogate, controller simulation, retrieval, analysis:
+botorch==0.8.5
+gpytorch==1.10
+torch==2.2.2
+numpy==1.26.4
+scipy==1.11.4
+pandas==2.1.4
+scikit-learn==1.7.2
+tensorflow==2.13.1        # plasma surrogate (Keras SavedModel)
+hnswlib==0.8.0
+sentence-transformers==2.2.2
+transformers==4.35.0
+rank-bm25==0.2.2
+matplotlib==3.10.8
+PyYAML==6.0.3
+# Cavity flow: a separate environment with FEniCS (legacy dolfin) 2019.1 from conda-forge, plus
+# botorch 0.8.5, gpytorch 1.10, torch 2.2.2, numpy 1.26.4, scipy 1.13.1, hnswlib 0.8.0,
+# sentence-transformers 5.1.2 and rank-bm25 0.2.2.

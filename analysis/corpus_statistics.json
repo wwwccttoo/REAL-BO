@@ -1,0 +1,14 @@
+{
+ "plasma": {
+  "mean_words_per_child_chunk": 81.7,
+  "mean_words_per_parent_chunk": 217.3
+ },
+ "cavity": {
+  "mean_words_per_child_chunk": 71.0,
+  "mean_words_per_parent_chunk": 189.3
+ },
+ "control": {
+  "mean_words_per_child_chunk": 73.6,
+  "mean_words_per_parent_chunk": 196.2
+ }
+}

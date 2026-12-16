@@ -1,0 +1,449 @@
+diff --git a/source/__init__.py b/source/__init__.py
+index dab1b16..c19f571 100644
+--- a/source/__init__.py
++++ b/source/__init__.py
+@@ -2,7 +2,7 @@
+ from __future__ import annotations
+ 
+ from .fluid import Fluid, Newtonian, PowerLaw
+-from .geometry import CavityParams, build_cavity_mesh
++from .geometry import CavityParams, build_cavity_mesh, vertical_disc_stack
+ from .interpolator import Interpolator
+ from .objective import Objective, Term
+ from . import terms
+diff --git a/source/geometry.py b/source/geometry.py
+index 4d4ff37..3e626b8 100644
+--- a/source/geometry.py
++++ b/source/geometry.py
+@@ -66,8 +66,8 @@ class CavityParams:
+     def height_for_unit_area(self) -> float:
+         return 1.0 / self.integrated_gap()
+ 
+-    def min_gap(self) -> float:
+-        """Min wall-to-wall distance over eta in [0,1]; analytic polynomial min."""
++    def _gap_polynomial(self):
++        """Return the polynomial g(eta) = x_R(eta) - x_L(eta) and its critical etas in [0,1]."""
+         from numpy.polynomial import Polynomial as _P
+         diff = [cR - cL for cL, cR in zip(self.coefs_L, self.coefs_R)]
+         gap = _P([1.0] + list(diff))
+@@ -75,13 +75,126 @@ class CavityParams:
+         for r in np.atleast_1d(gap.deriv().roots()):
+             if abs(np.imag(r)) < 1e-10 and 0.0 < np.real(r) < 1.0:
+                 candidates.append(float(np.real(r)))
+-        return float(np.min(gap(candidates)))
++        return gap, candidates
++
++    def min_gap(self) -> float:
++        """Min wall-to-wall distance over eta in [0,1]; analytic polynomial min."""
++        gap, candidates = self._gap_polynomial()
++        return float(np.min(gap(np.array(candidates, dtype=float))))
++
++    def pinch_eta(self) -> float:
++        """eta in [0,1] that minimises the wall-to-wall distance (the pinch point)."""
++        gap, candidates = self._gap_polynomial()
++        values = gap(np.array(candidates, dtype=float))
++        return float(candidates[int(np.argmin(values))])
++
++    def pinch_point(self, h: float = 1.0) -> Tuple[float, float]:
++        """Cartesian (x, y) of the pinch-point centre for cavity height h."""
++        eta = self.pinch_eta()
++        x_c = 0.5 * (self.x_left(eta) + self.x_right(eta))
++        y_c = h * eta
++        return float(x_c), float(y_c)
++
++    def midline_point(self, h: float = 1.0, eta: float = 0.5) -> Tuple[float, float]:
++        """Cartesian (x, y) of the cavity midline at `eta` — default 0.5 anchors at the centre."""
++        x_c = 0.5 * (self.x_left(eta) + self.x_right(eta))
++        y_c = h * eta
++        return float(x_c), float(y_c)
++
++    def _wall_poly(self, side: str):
++        """numpy Polynomial for x_L(eta) or x_R(eta)."""
++        from numpy.polynomial import Polynomial as _P
++        coefs = self.coefs_L if side == "L" else self.coefs_R
++        base  = 1.0 if side == "R" else 0.0
++        return _P([base] + list(coefs))
++
++    def min_distance_to_walls(self, x_c: float, y_c: float, h: float = 1.0) -> float:
++        """Min Euclidean distance from (x_c, y_c) to either wall curve (x(eta), h*eta)."""
++        from numpy.polynomial import Polynomial as _P
++        y_part = _P([-y_c, h])
++        best = np.inf
++        for side in ("L", "R"):
++            x_part = self._wall_poly(side) - _P([x_c])
++            f = x_part * x_part + y_part * y_part
++            candidates = [0.0, 1.0]
++            for r in np.atleast_1d(f.deriv().roots()):
++                if abs(np.imag(r)) < 1e-10 and 0.0 <= np.real(r) <= 1.0:
++                    candidates.append(float(np.real(r)))
++            best = min(best, float(np.min(f(np.array(candidates)))))
++        return float(np.sqrt(max(best, 0.0)))
++
++    def obstacle_clearance(
++        self, r: float, h: float = 1.0, centre: "Tuple[float, float] | None" = None,
++        *, include_lids: bool = True,
++    ) -> float:
++        """Signed clearance between a disc and the cavity boundary.
++
++        With `include_lids=True` (default) measures distance to all four sides
++        (left/right walls + top/bottom lids). With `include_lids=False` measures
++        only side-wall distance — useful when the discs sit intentionally next
++        to the lids and you want BO to keep them off the curved walls.
++        Positive = disc fits, negative = disc penetrates a boundary."""
++        x_c, y_c = centre if centre is not None else self.midline_point(h=h)
++        d_walls  = self.min_distance_to_walls(x_c, y_c, h=h)
++        if not include_lids:
++            return d_walls - r
++        d_lids   = min(y_c, h - y_c)  # floor and ceiling
++        return min(d_walls, d_lids) - r
+ 
+     def gap_penalty(self, d_star: float = 0.4, alpha: float = 250.0) -> float:
+         """Hinge-quadratic: alpha * max(0, d_star - min_gap)^2."""
+         shortfall = max(0.0, d_star - self.min_gap())
+         return alpha * shortfall * shortfall
+ 
++    def obstacle_wall_penalty(
++        self, r: float, d_safe: float = 0.0, alpha: float = 250.0,
++        h: float = 1.0, centre: "Tuple[float, float] | None" = None,
++        *, include_lids: bool = True,
++    ) -> float:
++        """Hinge-quadratic: alpha * max(0, d_safe - clearance)^2. Zero when r <= 0.
++
++        `include_lids` threads through to `obstacle_clearance` — pass False to
++        penalise only side-wall proximity (ignoring top/bottom lids)."""
++        if r <= 0.0:
++            return 0.0
++        shortfall = max(
++            0.0, d_safe - self.obstacle_clearance(r, h=h, centre=centre, include_lids=include_lids),
++        )
++        return alpha * shortfall * shortfall
++
++
++# **** Obstacle placement helpers ****
++
++def vertical_disc_stack(
++    params: "CavityParams",
++    y_fracs: Sequence[float],
++    r: float,
++    *,
++    eta_x: float = 0.5,
++    lid_margin: float = 0.0,
++    h: "float | None" = None,
++    constant_volume: bool = True,
++) -> "list[Tuple[float, float, float]]":
++    """Build (x, y, r) triples for a stack of discs on one vertical line.
++
++    Each y is clamped to [r + lid_margin, h - r - lid_margin] so every disc
++    fits strictly between the lids — the requested `y_frac * h` is honoured
++    when the cavity is tall enough, and pushed inward only when it isn't.
++    """
++    if h is None:
++        h = params.height_for_unit_area() if constant_volume else 1.0
++    x_c, _ = params.midline_point(h=h, eta=eta_x)
++    y_lo, y_hi = r + lid_margin, h - r - lid_margin
++    if y_lo > y_hi:
++        raise ValueError(
++            f"disc (r={r}) cannot fit in cavity (h={h:.4f}) with "
++            f"lid_margin={lid_margin}: usable band [{y_lo:.4f}, {y_hi:.4f}] is empty"
++        )
++    return [
++        (float(x_c), float(min(max(float(yf) * h, y_lo), y_hi)), float(r))
++        for yf in y_fracs
++    ]
++
+ 
+ # **** Mesh construction ****
+ 
+diff --git a/source/oracle.py b/source/oracle.py
+index ce2a663..8ca7224 100644
+--- a/source/oracle.py
++++ b/source/oracle.py
+@@ -37,8 +37,8 @@ class CavityOracle:
+ 
+     Design vector layout: tunable LEFT-wall coefs (a_k for k where wall_specs[k]
+     is tunable), then tunable RIGHT-wall coefs in the same order, then Re (only
+-    if tunable), then Lambda (only if tunable). Fixed coefficients are filled in
+-    from the spec at solve time.
++    if tunable), then Lambda (only if tunable), then obstacle_radius (only if
++    tunable). Fixed coefficients/scalars are filled in from the spec at solve time.
+     """
+ 
+     def __init__(
+@@ -48,6 +48,8 @@ class CavityOracle:
+         n_mesh: int = 80,
+         Re: Union[float, Tuple[float, float], ValueSpec] = 10.0,
+         Lambda: Union[float, Tuple[float, float], ValueSpec] = -1.0,
++        obstacle_radius: Union[float, Tuple[float, float], ValueSpec] = 0.0,
++        obstacle_sigma: float = 1000.0,
+         fluid: "Fluid | None" = None,
+         wall_bounds: "Dict[str, Tuple[float, float]] | None" = None,
+         wall_specs: "Sequence[ValueSpec] | None" = None,
+@@ -59,8 +61,10 @@ class CavityOracle:
+         if wall_degree < 3:
+             raise ValueError("wall_degree must be >= 3 (cubic minimum)")
+ 
+-        self._Re_spec     = _value_spec_or_default(Re)
+-        self._Lambda_spec = _value_spec_or_default(Lambda)
++        self._Re_spec       = _value_spec_or_default(Re)
++        self._Lambda_spec   = _value_spec_or_default(Lambda)
++        self._obstacle_spec = _value_spec_or_default(obstacle_radius)
++        self.obstacle_sigma = float(obstacle_sigma)
+         if fluid is not None and self._Re_spec.tunable:
+             raise ValueError("cannot vary Re in q when a fluid is explicitly provided")
+ 
+@@ -100,6 +104,7 @@ class CavityOracle:
+             2 * self.n_tun_walls_per_side
+             + int(self._Re_spec.tunable)
+             + int(self._Lambda_spec.tunable)
++            + int(self._obstacle_spec.tunable)
+         )
+ 
+     @property
+@@ -113,6 +118,8 @@ class CavityOracle:
+             out.append(self._Re_spec.bounds)
+         if self._Lambda_spec.tunable:
+             out.append(self._Lambda_spec.bounds)
++        if self._obstacle_spec.tunable:
++            out.append(self._obstacle_spec.bounds)
+         return np.asarray(out, dtype=float) if out else np.zeros((0, 2))
+ 
+     @property
+@@ -126,11 +133,13 @@ class CavityOracle:
+             names.append("Re")
+         if self._Lambda_spec.tunable:
+             names.append("Lambda")
++        if self._obstacle_spec.tunable:
++            names.append("obstacle_radius")
+         return names
+ 
+     # **** q unpacking ****
+ 
+-    def _unpack(self, q: np.ndarray) -> Tuple[CavityParams, float, float]:
++    def _unpack(self, q: np.ndarray) -> Tuple[CavityParams, float, float, float]:
+         q = np.asarray(q, dtype=float).reshape(-1)
+         if q.size != self.dim:
+             raise ValueError(f"q has size {q.size}, expected {self.dim}")
+@@ -154,10 +163,14 @@ class CavityOracle:
+         else:
+             Re = self._Re_spec.value
+         if self._Lambda_spec.tunable:
+-            Lambda = float(q[idx])
++            Lambda = float(q[idx]); idx += 1
+         else:
+             Lambda = self._Lambda_spec.value
+-        return params, Re, Lambda
++        if self._obstacle_spec.tunable:
++            obstacle_radius = float(q[idx])
++        else:
++            obstacle_radius = self._obstacle_spec.value
++        return params, Re, Lambda, obstacle_radius
+ 
+     # **** Named-dict interface ****
+ 
+@@ -186,12 +199,14 @@ class CavityOracle:
+     # **** Solve + evaluate (numpy q) ****
+ 
+     def solve(self, q: np.ndarray) -> Solution:
+-        params, Re, Lambda = self._unpack(q)
++        params, Re, Lambda, obstacle_radius = self._unpack(q)
+         fluid = self._fluid if self._fluid is not None else Newtonian(Re=Re)
+         sol = solve_cavity(
+             params, Re=Re, n=self.n_mesh, Lambda=Lambda,
+             fluid=fluid, w_init=self.interpolator.lookup(q),
+             constant_volume=self.constant_volume,
++            obstacle_radius=obstacle_radius,
++            obstacle_sigma=self.obstacle_sigma,
+         )
+         self.interpolator.add(
+             q, sol.dof_vector,
+@@ -233,8 +248,10 @@ class CavityOracle:
+             "n_mesh":          int(solver_block.get("n_mesh", 80)),
+             "constant_volume": bool(solver_block.get("constant_volume", True)),
+         }
+-        if "Re" in cfg:        kwargs["Re"]     = ValueSpec.from_dict(cfg.pop("Re"))
+-        if "Lambda" in cfg:    kwargs["Lambda"] = ValueSpec.from_dict(cfg.pop("Lambda"))
++        if "Re" in cfg:              kwargs["Re"]              = ValueSpec.from_dict(cfg.pop("Re"))
++        if "Lambda" in cfg:          kwargs["Lambda"]          = ValueSpec.from_dict(cfg.pop("Lambda"))
++        if "obstacle_radius" in cfg: kwargs["obstacle_radius"] = ValueSpec.from_dict(cfg.pop("obstacle_radius"))
++        if "obstacle_sigma" in cfg:  kwargs["obstacle_sigma"]  = float(cfg.pop("obstacle_sigma"))
+         if "failure_score" in cfg:
+             kwargs["failure_score"] = float(cfg.pop("failure_score"))
+         if obj_block is not None:
+diff --git a/source/plotter.py b/source/plotter.py
+index ef17efe..5ac925a 100644
+--- a/source/plotter.py
++++ b/source/plotter.py
+@@ -255,4 +255,10 @@ class Plotter:
+                     uv = self.u(pt)
+                     U[j, i] = uv[0]
+                     V[j, i] = uv[1]
++        # NaN-mask points inside any obstacle disc so streamplot stops at the
++        # disc boundary instead of tracing noise through the ~zero-velocity core.
++        for x_c, y_c, r_c in getattr(self.sol, "obstacles", ()):
++            inside = (X - x_c) ** 2 + (Y - y_c) ** 2 < r_c ** 2
++            U[inside] = np.nan
++            V[inside] = np.nan
+         return X, Y, U, V
+diff --git a/source/sampling.py b/source/sampling.py
+index 9fa95f8..130b1dd 100644
+--- a/source/sampling.py
++++ b/source/sampling.py
+@@ -81,7 +81,7 @@ def sample_design_vector(
+     bounds = oracle.bounds
+     for _ in range(max_tries):
+         q = rng.uniform(bounds[:, 0], bounds[:, 1])
+-        params, _, _ = oracle._unpack(q)
++        params, _, _, _ = oracle._unpack(q)
+         if is_geometry_valid(params):
+             return q
+     raise RuntimeError(f"no valid geometry in {max_tries} tries")
+diff --git a/source/solution.py b/source/solution.py
+index b375e23..f803371 100644
+--- a/source/solution.py
++++ b/source/solution.py
+@@ -1,7 +1,8 @@
+ """Converged-solve snapshot: pure data, no FEniCS objects."""
+ from __future__ import annotations
+ 
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
++from typing import Tuple
+ 
+ import numpy as np
+ 
+@@ -21,3 +22,4 @@ class Solution:
+     area:            float
+     newton_iters:    int
+     solve_time:      float
++    obstacles:       Tuple[Tuple[float, float, float], ...] = field(default_factory=tuple)  # (x, y, radius) triples
+diff --git a/source/solver.py b/source/solver.py
+index 686b6f0..21130a7 100644
+--- a/source/solver.py
++++ b/source/solver.py
+@@ -2,14 +2,16 @@
+ from __future__ import annotations
+ 
+ from time import perf_counter
++from typing import Sequence, Tuple
+ 
+ import numpy as np
+ from dolfin import (
+     Constant, DirichletBC, FiniteElement, Function, FunctionSpace, LogLevel,
+     MixedElement, NonlinearVariationalProblem, NonlinearVariationalSolver,
+-    TestFunctions, VectorElement, assemble, derivative, div, dx, grad,
+-    inner, set_log_level, split, sym,
++    SpatialCoordinate, TestFunctions, VectorElement, assemble, derivative,
++    div, dx, grad, inner, set_log_level, split, sqrt, sym,
+ )
++from ufl import tanh
+ 
+ from .boundary import Bottom, BottomLeftCorner, Sides, Top
+ from .fluid import Fluid, Newtonian
+@@ -39,8 +41,41 @@ def solve_cavity(
+     fluid: "Fluid | None" = None,
+     w_init: "np.ndarray | Solution | None" = None,
+     constant_volume: bool = True,
++    obstacle_radius: float = 0.0,
++    obstacles: "Sequence[Tuple[float, float, float]] | None" = None,
++    obstacle_sigma: float = 1000.0,
+ ) -> Solution:
+-    """Monolithic Newton solve; returns a Solution snapshot."""
++    """Monolithic Newton solve; returns a Solution snapshot.
++
++    Obstacles are immersed via Brinkman-style volumetric drag `sigma * chi(x) * u`
++    added to the momentum equation. Each disc contributes one term; `chi` is a
++    smooth signed-distance indicator with a mesh-scale transition band so
++    quadrature actually resolves it. Mesh topology is unchanged — discs are
++    immersed, not meshed around — so the warm-start pool keeps working.
++
++    Two equivalent ways to specify discs:
++      - `obstacle_radius > 0` (scalar) — one disc at the cavity midline point
++        (`params.midline_point(h)`, eta=0.5).
++      - `obstacles=[(x, y, r), ...]`  — explicit Cartesian centres + radii in
++        cavity coordinates. Use this form when you want the discs to form a
++        straight vertical stack (shared x) even though the walls curve.
++    Only one form may be used per call.
++
++    Wall-collision feasibility is not enforced here; use
++    `terms.make_obstacle_wall_penalty` to fold it into a BO objective.
++    """
++    if obstacles is not None and obstacle_radius > 0.0:
++        raise ValueError("specify either `obstacle_radius` or `obstacles`, not both")
++    if obstacles is None:
++        if obstacle_radius > 0.0:
++            h_default = (params.height_for_unit_area() if constant_volume else 1.0)
++            x0, y0    = params.midline_point(h=h_default, eta=0.5)
++            obstacles = ((x0, y0, obstacle_radius),)
++        else:
++            obstacles = ()
++    obstacles = tuple(
++        (float(x), float(y), float(r)) for x, y, r in obstacles if float(r) > 0.0
++    )
+     if fluid is None:
+         fluid = Newtonian(Re=Re)
+ 
+@@ -78,6 +113,19 @@ def solve_cavity(
+         - div(v) * p * dx_q
+         - q * div(u) * dx_q
+     )
++    if obstacles:
++        X      = SpatialCoordinate(mesh)
++        # Transition band: a few mesh cells, not sub-element. The old eps=(0.02r)^2
++        # form scaled with distance squared and ended up far below cell size, so
++        # quadrature couldn't resolve chi and flow leaked through the disc.
++        cell_h = 1.0 / max(n, 1)
++        for x_c, y_c, r_c in obstacles:
++            trans = Constant(max(0.5 * cell_h, 0.05 * r_c))
++            dist  = sqrt((X[0] - Constant(x_c)) ** 2
++                         + (X[1] - Constant(y_c)) ** 2 + Constant(1e-12))
++            chi   = Constant(0.5) * (Constant(1.0)
++                         - tanh((dist - Constant(r_c)) / trans))
++            F += Constant(obstacle_sigma) * chi * inner(u, v) * dx_q
+     problem = NonlinearVariationalProblem(F, w, bcs, derivative(F, w))
+     solver = NonlinearVariationalSolver(problem)
+     nps = solver.parameters["newton_solver"]
+@@ -102,6 +150,7 @@ def solve_cavity(
+         area            = area,
+         newton_iters    = int(n_iter),
+         solve_time      = perf_counter() - t0,
++        obstacles       = obstacles,
+     )
+ 
+ 
+diff --git a/source/terms.py b/source/terms.py
+index 3c7e6a1..32db3c9 100644
+--- a/source/terms.py
++++ b/source/terms.py
+@@ -22,6 +22,32 @@ def make_gap_penalty(d_star: float = 0.4, alpha: float = 250.0) -> TermFn:
+     return _fn
+ 
+ 
++def make_obstacle_wall_penalty(
++    d_safe: float = 0.0, alpha: float = 250.0, *, include_lids: bool = True,
++) -> TermFn:
++    """Hinge-quadratic penalty on obstacle-wall proximity; sums over all discs.
++
++    Reads Cartesian (x, y, radius) triples from `sol.obstacles`; returns 0 when empty.
++    Set `include_lids=False` to penalise only side-wall proximity (useful when
++    discs are anchored to the lid-shear band on purpose and you want BO to keep
++    them off the curved left/right walls)."""
++    def _fn(sol: Solution) -> float:
++        obstacles = getattr(sol, "obstacles", ())
++        if not obstacles:
++            return 0.0
++        h = sol.params.height_for_unit_area() if sol.constant_volume else 1.0
++        total = 0.0
++        for x_c, y_c, r_c in obstacles:
++            total += sol.params.obstacle_wall_penalty(
++                r_c, d_safe=d_safe, alpha=alpha, h=h, centre=(x_c, y_c),
++                include_lids=include_lids,
++            )
++        return total
++    lid_tag = "all" if include_lids else "sidewalls"
++    _fn.__name__ = f"obstacle_wall_penalty[{lid_tag}](d_safe={d_safe}, alpha={alpha})"
++    return _fn
++
++
+ # **** Field functionals (each call reconstructs ~50 ms) ****
+ 
+ def mean_strain_rate(sol: Solution) -> float:

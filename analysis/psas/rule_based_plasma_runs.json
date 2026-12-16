@@ -1,0 +1,26 @@
+{
+ "plasma | HNSW K=10": {
+  "n_runs": 20,
+  "psas_mean": 1.8602340637450197,
+  "frac_passages_with_value": 0.8095768630025353,
+  "passages_per_run": 311.55
+ },
+ "plasma | HR-RRF K=10": {
+  "n_runs": 20,
+  "psas_mean": 2.4188032540357054,
+  "frac_passages_with_value": 0.8781987332301793,
+  "passages_per_run": 162.05
+ },
+ "plasma | HNSW K=20": {
+  "n_runs": 20,
+  "psas_mean": 1.8718200563398457,
+  "frac_passages_with_value": 0.8092288086569879,
+  "passages_per_run": 281.85
+ },
+ "plasma | HR-RRF K=20": {
+  "n_runs": 20,
+  "psas_mean": 2.3932683729595654,
+  "frac_passages_with_value": 0.861099076293856,
+  "passages_per_run": 124.6
+ }
+}
