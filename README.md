@@ -1,7 +1,7 @@
 # REAL-BO: code, results and agent transcripts
 
 Material for the manuscript on REAL-BO (retrieval-enhanced agent-in-the-loop Bayesian optimization) by
-K. Shao, G. Makrygiorgos, X. Pei, T. Zhang and A. Mesbah: the code of the three case studies, the results of the
+K. Shao, G. Makrygiorgos, X. Pei and A. Mesbah: the code of the three case studies, the results of the
 420 optimization runs, the transcripts of the 360 agent runs, and the scripts behind the statistics,
 tables and figures of the paper.
 
